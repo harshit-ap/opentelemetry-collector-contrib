@@ -115,6 +115,7 @@ module-sets:
       - github.com/open-telemetry/opentelemetry-collector-contrib/extension/httpforwarderextension
       - github.com/open-telemetry/opentelemetry-collector-contrib/extension/jaegerremotesampling
       - github.com/open-telemetry/opentelemetry-collector-contrib/extension/mcp
+      - github.com/newrelic-forks/opentelemetry-collector-contrib/extension/nrserviceidextension
       - github.com/open-telemetry/opentelemetry-collector-contrib/extension/oauth2clientauthextension
       - github.com/open-telemetry/opentelemetry-collector-contrib/extension/observer
       - github.com/open-telemetry/opentelemetry-collector-contrib/extension/observer/cfgardenobserver
@@ -181,6 +182,7 @@ module-sets:
       - github.com/open-telemetry/opentelemetry-collector-contrib/pkg/golden
       - github.com/open-telemetry/opentelemetry-collector-contrib/pkg/kafka/configkafka
       - github.com/open-telemetry/opentelemetry-collector-contrib/pkg/kafka/topic
+      - github.com/newrelic-forks/opentelemetry-collector-contrib/pkg/nrserviceid
       - github.com/open-telemetry/opentelemetry-collector-contrib/pkg/ottl
       - github.com/open-telemetry/opentelemetry-collector-contrib/pkg/ottl/contexts/xprofile
       - github.com/open-telemetry/opentelemetry-collector-contrib/pkg/ottl/xottl
@@ -228,6 +230,7 @@ module-sets:
       - github.com/open-telemetry/opentelemetry-collector-contrib/processor/metricsgenerationprocessor
       - github.com/open-telemetry/opentelemetry-collector-contrib/processor/metricstarttimeprocessor
       - github.com/open-telemetry/opentelemetry-collector-contrib/processor/metricstransformprocessor
+      - github.com/newrelic-forks/opentelemetry-collector-contrib/processor/nrserviceidprocessor
       - github.com/open-telemetry/opentelemetry-collector-contrib/processor/probabilisticsamplerprocessor
       - github.com/open-telemetry/opentelemetry-collector-contrib/processor/redactionprocessor
       - github.com/open-telemetry/opentelemetry-collector-contrib/processor/remotetapprocessor

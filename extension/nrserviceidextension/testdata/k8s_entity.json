@@ -1,0 +1,25 @@
+{"host_name": "node-a", "entities": [{
+  "upid": "0:200:2000", "pid": 200, "start_ts": 2000,
+  "ns_pid": 1, "exe_path": "/usr/local/bin/python3.11",
+  "entity_name": "cart-otel", "base_entity_name": "cart-svc", "base_name_from_env": false,
+  "language": "python", "entity_type": 1, "environment": "kubernetes",
+  "reporting": true, "tcp_stats_reporting": true, "apm_data_reporting": false,
+  "log_reporting": false, "jvm_reporting": false, "tracing_enabled": true,
+  "container_id": "fedcba9876543210fedcba", "container_name": "cart",
+  "cgroup_id": 5120, "cgroup_path": "kubepods.slice/kubepods-pod1.slice/cri-containerd-fedcba98.scope",
+  "cgroup_resolved_at_ns": 91234567890123,
+  "service_instance_id": "6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f",
+  "apm_attached": false, "apm_config": null,
+  "otel_attached": true, "otel_config": {"service_name": "cart-otel"},
+  "entity_labels": {"app": "cart"},
+  "k8s_metadata": {
+    "namespace": "shop", "pod_name": "cart-7d", "pod_uid": "pod-uid-1",
+    "pod_start_time": "2026-10-30T00:00:00Z", "deployment_name": "cart", "node_name": "node-a",
+    "service_name": "cart-svc", "service_cluster_ip": "10.0.0.7",
+    "container_id": "fedcba9876543210fedcba", "container_name": "cart",
+    "pod_labels": {"app": "cart"}
+  },
+  "obi_identity": null,
+  "jvm_info": {"hsperf_data_path": "", "jvm_failure_count": 0},
+  "log_flags": {"std_stream_enabled": false, "file_enabled": false}
+}]}

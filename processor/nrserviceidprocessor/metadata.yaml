@@ -1,0 +1,19 @@
+display_name: New Relic Service ID Processor
+type: nrserviceid
+
+description: |
+  Rewrites service.name to the name the New Relic eBPF agent gives the process that sent the
+  telemetry, as resolved by the nrserviceid extension.
+
+status:
+  class: processor
+  stability:
+    development: [traces, metrics, logs]
+  distributions: []
+  codeowners:
+    # TODO(NR-642957): replace with the owning GitHub handles before the PR.
+    active: [TODO-codeowner]
+
+tests:
+  # Start fails by design without the nrserviceid extension, which the generated test's host lacks.
+  skip_lifecycle: true

@@ -1,0 +1,15 @@
+display_name: New Relic Service ID Extension
+type: nrserviceid
+
+description: |
+  Polls the New Relic eBPF agent's entity endpoint and serves the agent's service name for each of
+  its processes to the nrserviceid processor.
+
+status:
+  class: extension
+  stability:
+    development: [extension]
+  distributions: []
+  codeowners:
+    # TODO(NR-642957): replace with the owning GitHub handles before the PR.
+    active: [TODO-codeowner]

@@ -118,6 +118,7 @@ body:
       - extension/jaegerremotesampling
       - extension/k8sleaderelector
       - extension/mcp
+      - extension/nrserviceid
       - extension/oauth2clientauth
       - extension/observer
       - extension/observer/cfgardenobserver
@@ -174,6 +175,7 @@ body:
       - pkg/golden
       - pkg/kafka/configkafka
       - pkg/kafka/topic
+      - pkg/nrserviceid
       - pkg/ottl
       - pkg/ottl/contexts/xprofile
       - pkg/ottl/xottl
@@ -224,6 +226,7 @@ body:
       - processor/metricsgeneration
       - processor/metricstarttime
       - processor/metricstransform
+      - processor/nrserviceid
       - processor/probabilisticsampler
       - processor/redaction
       - processor/remotetap

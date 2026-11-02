@@ -110,6 +110,7 @@ components:
     - extension/k8s_leader_elector
     - extension/k8s_observer
     - extension/mcp
+    - extension/nrserviceid
     - extension/oauth2client
     - extension/observer
     - extension/oidc
@@ -165,6 +166,7 @@ components:
     - pkg/golden
     - pkg/jaeger
     - pkg/kafka/configkafka
+    - pkg/nrserviceid
     - pkg/otelarrow
     - pkg/ottl
     - pkg/ottl/contexts/xprofile
@@ -222,6 +224,7 @@ components:
     - processor/metrics_transform
     - processor/metricsgeneration
     - processor/novadetector
+    - processor/nrserviceid
     - processor/oracleclouddetector
     - processor/probabilistic_sampler
     - processor/redaction

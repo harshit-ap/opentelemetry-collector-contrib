@@ -102,6 +102,7 @@ extension/httpforwarderextension extension/httpforwarder
 extension/jaegerremotesampling extension/jaegerremotesampling
 extension/k8sleaderelector extension/k8sleaderelector
 extension/mcp extension/mcp
+extension/nrserviceidextension extension/nrserviceid
 extension/oauth2clientauthextension extension/oauth2clientauth
 extension/observer extension/observer
 extension/observer/cfgardenobserver extension/observer/cfgardenobserver
@@ -158,6 +159,7 @@ pkg/expohisto pkg/expohisto
 pkg/golden pkg/golden
 pkg/kafka/configkafka pkg/kafka/configkafka
 pkg/kafka/topic pkg/kafka/topic
+pkg/nrserviceid pkg/nrserviceid
 pkg/ottl pkg/ottl
 pkg/ottl/contexts/xprofile pkg/ottl/contexts/xprofile
 pkg/ottl/xottl pkg/ottl/xottl
@@ -208,6 +210,7 @@ processor/lookupprocessor processor/lookup
 processor/metricsgenerationprocessor processor/metricsgeneration
 processor/metricstarttimeprocessor processor/metricstarttime
 processor/metricstransformprocessor processor/metricstransform
+processor/nrserviceidprocessor processor/nrserviceid
 processor/probabilisticsamplerprocessor processor/probabilisticsampler
 processor/redactionprocessor processor/redaction
 processor/remotetapprocessor processor/remotetap

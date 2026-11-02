@@ -1,0 +1,16 @@
+{"host_name": "ip-192-168-6-32", "entities": [{
+  "upid": "0:675:461", "pid": 675, "start_ts": 461,
+  "ns_pid": 675, "exe_path": "/usr/lib/systemd/systemd-resolved",
+  "entity_name": "", "base_entity_name": "", "base_name_from_env": false,
+  "language": "nr-ebpf", "entity_type": 6, "environment": "host",
+  "reporting": false, "tcp_stats_reporting": false, "apm_data_reporting": false,
+  "log_reporting": false, "jvm_reporting": false, "tracing_enabled": false,
+  "container_id": "", "container_name": "",
+  "cgroup_id": 4078, "cgroup_path": "system.slice/systemd-resolved.service",
+  "cgroup_resolved_at_ns": 78838718564254,
+  "service_instance_id": "2ef50427-3dc5-4de1-9aae-de955124f55f",
+  "apm_attached": false, "apm_config": null, "otel_attached": false, "otel_config": null,
+  "entity_labels": {}, "k8s_metadata": null, "obi_identity": null,
+  "jvm_info": {"hsperf_data_path": "", "jvm_failure_count": 0},
+  "log_flags": {"std_stream_enabled": false, "file_enabled": false}
+}]}

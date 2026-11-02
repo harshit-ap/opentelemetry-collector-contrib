@@ -1,0 +1,6 @@
+status:
+  disable_codecov_badge: true
+  class: pkg
+  codeowners:
+    # TODO(NR-642957): replace with the owning GitHub handles before the PR.
+    active: [TODO-codeowner]
