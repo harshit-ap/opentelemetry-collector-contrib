@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.uber.org/zap"
 )
@@ -19,6 +20,10 @@ const (
 	deletedSuffix = " (deleted)"
 	// statStartTimeIndex is field 22 (starttime) of /proc/<pid>/stat counted from field 3, the first one after comm.
 	statStartTimeIndex = 22 - 3
+	// clockTick is start_ts's unit, a clock tick at USER_HZ=100 (API §4.1).
+	clockTick = 10 * time.Millisecond
+	// bootTimeResolution is btime's, which /proc/stat gives in whole seconds.
+	bootTimeResolution = time.Second
 )
 
 // exeMatches compares the executable an SDK reports with the agent's exe_path, ignoring version suffixes.
@@ -80,6 +85,51 @@ func (x *serviceIDExtension) ByHostPID(hostName string, pid uint32, exeName stri
 	return e.EntityName, true
 }
 
+// ByProfilerPID returns the PID's holder during the profile. The agent retains an exited holder for
+// about 120 s (API §6.3), so a reused PID can have several entities: the newest one started by the
+// profile's end wins, unless it may have started after the profile's start.
+func (x *serviceIDExtension) ByProfilerPID(containerID string, pid uint32, exeName string, start, end time.Time) (string, bool) {
+	s := x.snap.Load()
+	if exeName == "" || s.bootTime.IsZero() {
+		return "", false
+	}
+	holders := s.byPID[pid]
+	if containerID != "" {
+		holders = withPID(s.inContainer(containerID), pid)
+	}
+	var match *entity
+	var matchStart time.Time
+	started := 0
+	for _, e := range holders {
+		// btime truncates, so t can be up to bootTimeResolution early but never late.
+		t := s.bootTime.Add(time.Duration(e.StartTS) * clockTick)
+		if t.After(end) {
+			continue
+		}
+		started++
+		if match == nil || t.After(matchStart) {
+			match, matchStart = e, t
+		}
+	}
+	if match == nil || (started > 1 && matchStart.After(start.Add(-bootTimeResolution))) {
+		return "", false
+	}
+	if !match.named() || !exeMatches(exeName, match.ExePath) {
+		return "", false
+	}
+	return match.EntityName, true
+}
+
+func withPID(es []*entity, pid uint32) []*entity {
+	var out []*entity
+	for _, e := range es {
+		if e.PID == pid {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 // isThisHost accepts the agent's host name or an FQDN built on it, which an SDK may report instead.
 func (s *snapshot) isThisHost(name string) bool {
 	if name == "" || s.hostName == "" {
@@ -111,4 +161,24 @@ func (x *serviceIDExtension) startTime(pid uint32) (uint64, bool) {
 	}
 	start, err := strconv.ParseUint(fields[statStartTimeIndex], 10, 64)
 	return start, err == nil
+}
+
+// bootTime reads btime from /proc/stat each poll: a step of the wall clock moves it, and the
+// profiler's sample times move with it.
+func (x *serviceIDExtension) bootTime() time.Time {
+	b, err := os.ReadFile(filepath.Join(x.procRoot, "stat"))
+	if err == nil {
+		for line := range strings.Lines(string(b)) {
+			if v, ok := strings.CutPrefix(line, "btime "); ok {
+				if sec, perr := strconv.ParseInt(strings.TrimSpace(v), 10, 64); perr == nil {
+					return time.Unix(sec, 0)
+				}
+				break
+			}
+		}
+	}
+	x.bootWarn.Do(func() {
+		x.settings.Logger.Warn("cannot read btime from /proc/stat; profiles from the eBPF profiler stay unnamed", zap.Error(err))
+	})
+	return time.Time{}
 }

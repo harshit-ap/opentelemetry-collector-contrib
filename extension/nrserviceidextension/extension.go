@@ -35,6 +35,7 @@ type serviceIDExtension struct {
 	wg       sync.WaitGroup
 	failing  bool // touched only by the poller goroutine
 	permWarn sync.Once
+	bootWarn sync.Once
 }
 
 var (
@@ -140,5 +141,5 @@ func (x *serviceIDExtension) fetch(ctx context.Context, client *http.Client) (*s
 	if r.Entities == nil {
 		return nil, errors.New("response has no entities")
 	}
-	return newSnapshot(&r), nil
+	return newSnapshot(&r, x.bootTime()), nil
 }

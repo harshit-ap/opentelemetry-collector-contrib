@@ -77,7 +77,54 @@ func newPollFixture(t *testing.T, h http.Handler, mutate ...func(*Config)) *poll
 	client, err := cfg.ClientConfig.ToClient(t.Context(), nil, settings)
 	require.NoError(t, err)
 	t.Cleanup(client.CloseIdleConnections)
-	return &pollFixture{t: t, x: newExtension(cfg, settings), client: client, logs: logs, srv: srv}
+	x := newExtension(cfg, settings)
+	x.procRoot = t.TempDir()
+	writeProcStat(t, x.procRoot, fmt.Sprintf("btime %d\n", testBootTime.Unix()))
+	return &pollFixture{t: t, x: x, client: client, logs: logs, srv: srv}
+}
+
+// writeProcStat writes /proc/stat with content between the cpu lines and the counters that surround btime.
+func writeProcStat(t *testing.T, root, content string) {
+	t.Helper()
+	stat := "cpu  10 0 20 300 0 0 0 0 0 0\ncpu0 10 0 20 300 0 0 0 0 0 0\n" + content + "processes 4242\n"
+	require.NoError(t, os.WriteFile(filepath.Join(root, "stat"), []byte(stat), 0o600))
+}
+
+func TestPollReadsTheBootTime(t *testing.T) {
+	f := newPollFixture(t, serveBody(readTestdata(t, "k8s_entity.json")))
+
+	f.poll()
+
+	assert.Equal(t, testBootTime, f.x.snap.Load().bootTime)
+	assert.Zero(t, f.logs.Len())
+}
+
+// Without a boot time only the profiler lookup misses, so the poll still publishes and warns once.
+func TestPollWithoutABootTimeWarnsOnce(t *testing.T) {
+	for name, stat := range map[string]string{
+		"no stat file":        "",
+		"no btime line":       "intr 0\n",
+		"btime not a number":  "btime soon\n",
+		"btime without value": "btime\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPollFixture(t, serveBody(readTestdata(t, "k8s_entity.json")))
+			f.x.procRoot = t.TempDir()
+			if stat != "" {
+				writeProcStat(t, f.x.procRoot, stat)
+			}
+
+			f.poll()
+			f.poll()
+
+			assert.True(t, f.x.snap.Load().bootTime.IsZero())
+			_, ok := f.x.ByUPID("0:200:2000")
+			assert.True(t, ok)
+			warns := f.logs.FilterLevelExact(zap.WarnLevel).All()
+			require.Len(t, warns, 1)
+			assert.Contains(t, warns[0].Message, "btime")
+		})
+	}
 }
 
 func (f *pollFixture) poll() { f.x.poll(f.t.Context(), f.client) }
@@ -427,7 +474,9 @@ func TestEndpointWithATrailingSlash(t *testing.T) {
 		serveBody(readTestdata(t, "host_entity.json"))(w, r)
 	})
 	f := newPollFixture(t, h)
+	procRoot := f.x.procRoot
 	f.x = newExtension(func() *Config { c := *f.x.cfg; c.ClientConfig.Endpoint = f.srv.URL + "/"; return &c }(), f.x.settings)
+	f.x.procRoot = procRoot
 
 	f.poll()
 

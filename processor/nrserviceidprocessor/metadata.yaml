@@ -8,7 +8,7 @@ description: |
 status:
   class: processor
   stability:
-    development: [traces, metrics, logs]
+    development: [traces, metrics, logs, profiles]
   distributions: []
   codeowners:
     # TODO(NR-642957): replace with the owning GitHub handles before the PR.

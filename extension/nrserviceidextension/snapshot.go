@@ -3,7 +3,10 @@
 
 package nrserviceidextension // import "github.com/newrelic-forks/opentelemetry-collector-contrib/extension/nrserviceidextension"
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
 
 // response and entity decode only the fields of the entity endpoint that the indexes use or return.
 type response struct {
@@ -33,9 +36,12 @@ type hostKey struct {
 }
 
 type snapshot struct {
-	hostName    string
+	hostName string
+	// bootTime is the zero time when /proc/stat could not be read.
+	bootTime    time.Time
 	byUPID      map[string]*entity
 	byHost      map[hostKey]*entity
+	byPID       map[uint32][]*entity
 	byContainer map[string][]*entity
 	byOBI       map[obiIdentity][]*entity
 }
@@ -43,17 +49,21 @@ type snapshot struct {
 // containerKeyLen is the container-ID length the agent requires for a match (API §3).
 const containerKeyLen = 12
 
-func newSnapshot(r *response) *snapshot {
+func newSnapshot(r *response, bootTime time.Time) *snapshot {
 	s := &snapshot{
 		hostName:    r.HostName,
+		bootTime:    bootTime,
 		byUPID:      make(map[string]*entity, len(r.Entities)),
 		byHost:      make(map[hostKey]*entity),
+		byPID:       make(map[uint32][]*entity, len(r.Entities)),
 		byContainer: make(map[string][]*entity),
 		byOBI:       make(map[obiIdentity][]*entity),
 	}
 	for i := range r.Entities {
 		e := &r.Entities[i]
 		s.byUPID[e.UPID] = e
+		// Several entries mean a reused PID whose exited holder the agent still retains (API §6.3).
+		s.byPID[e.PID] = append(s.byPID[e.PID], e)
 		// A container process's pid differs from its ns_pid, and /proc/<pid>/stat is the host's view.
 		if e.NSPID == e.PID {
 			s.byHost[hostKey{e.PID, uint64(e.StartTS)}] = e

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -33,7 +34,7 @@ func newTestExtension(t *testing.T, entities ...entity) (*serviceIDExtension, *o
 	settings.Logger = zap.New(core)
 	x := newExtension(createDefaultConfig().(*Config), settings)
 	x.procRoot = t.TempDir()
-	x.snap.Store(newSnapshot(&response{HostName: "node-a", Entities: entities}))
+	x.snap.Store(newSnapshot(&response{HostName: "node-a", Entities: entities}, testBootTime))
 	return x, logs
 }
 
@@ -451,11 +452,127 @@ func TestByHostPIDWithAnEmptyAgentHostName(t *testing.T) {
 	for _, host := range []string{"", ".", ".node-a"} {
 		t.Run(fmt.Sprintf("%q", host), func(t *testing.T) {
 			x, _ := newTestExtension(t)
-			x.snap.Store(newSnapshot(&response{HostName: "", Entities: []entity{hostEntity(200, "cart")}}))
+			x.snap.Store(newSnapshot(&response{HostName: "", Entities: []entity{hostEntity(200, "cart")}}, testBootTime))
 			writeStat(t, x.procRoot, 200, statLine(200, "python", 2000))
 
 			_, ok := x.ByHostPID(host, 200, "python")
 			assert.False(t, ok)
 		})
 	}
+}
+
+var testBootTime = time.Unix(1_700_000_000, 0)
+
+// ticksAt converts the agent's start_ts, clock ticks since boot at USER_HZ=100, to the test host's wall clock.
+func ticksAt(ticks int64) time.Time {
+	return testBootTime.Add(time.Duration(ticks) * 10 * time.Millisecond)
+}
+
+// profiledEntity is a process holding host PID 5000.
+func profiledEntity(containerID string, startTS int64, entityName string) entity {
+	return entity{ContainerID: containerID, PID: 5000, NSPID: 1, StartTS: startTS, ExePath: "/usr/local/bin/python3.11", EntityName: entityName}
+}
+
+func TestByProfilerPID(t *testing.T) {
+	// The profile covers 2000 s to 2005 s after boot.
+	start := ticksAt(200_000)
+	end := start.Add(5 * time.Second)
+	tests := []struct {
+		name      string
+		entities  []entity
+		container string
+		pid       uint32
+		exeName   string
+		wantName  string
+		wantOK    bool
+	}{
+		{name: "host process", entities: []entity{profiledEntity("", 100_000, "cart")}, pid: 5000, exeName: "python", wantName: "cart", wantOK: true},
+		{name: "container process", entities: []entity{profiledEntity(ctr22, 100_000, "cart")}, container: ctr22, pid: 5000, exeName: "python", wantName: "cart", wantOK: true},
+		{name: "runtime prefix", entities: []entity{profiledEntity(ctr22, 100_000, "cart")}, container: "containerd://" + ctr22, pid: 5000, exeName: "python", wantName: "cart", wantOK: true},
+		{
+			name: "sibling whose ns_pid equals the host pid",
+			entities: []entity{
+				profiledEntity(ctr22, 100_000, "cart-api"),
+				{ContainerID: ctr22, PID: 9000, NSPID: 5000, StartTS: 100_000, ExePath: "/usr/local/bin/python3.11", EntityName: "cart-worker"},
+			},
+			container: ctr22, pid: 5000, exeName: "python3.11", wantName: "cart-api", wantOK: true,
+		},
+		{name: "other container", entities: []entity{profiledEntity(ctrB, 100_000, "cart")}, container: ctr22, pid: 5000, exeName: "python"},
+		{name: "containerized process, profile without container.id", entities: []entity{profiledEntity(ctr22, 100_000, "cart")}, pid: 5000, exeName: "python", wantName: "cart", wantOK: true},
+		{name: "other pid", entities: []entity{profiledEntity("", 100_000, "cart")}, pid: 5001, exeName: "python"},
+		{name: "no executable name", entities: []entity{profiledEntity("", 100_000, "cart")}, pid: 5000},
+		{name: "executable mismatch", entities: []entity{profiledEntity("", 100_000, "cart")}, pid: 5000, exeName: "java"},
+		{name: "another version of the executable", entities: []entity{profiledEntity("", 100_000, "cart")}, pid: 5000, exeName: "python3.12", wantName: "cart", wantOK: true},
+		{name: "unnamed", entities: []entity{profiledEntity("", 100_000, "")}, pid: 5000, exeName: "python"},
+		{name: "unknown placeholder", entities: []entity{profiledEntity("", 100_000, "unknown")}, pid: 5000, exeName: "python"},
+		{name: "started after the profile", entities: []entity{profiledEntity("", 200_700, "cart")}, pid: 5000, exeName: "python"},
+		{name: "started during the profile", entities: []entity{profiledEntity("", 200_100, "cart")}, pid: 5000, exeName: "python", wantName: "cart", wantOK: true},
+		// btime truncates to whole seconds, so a converted start is a lower bound on the real one.
+		{name: "started as the profile ended", entities: []entity{profiledEntity("", 200_500, "cart")}, pid: 5000, exeName: "python", wantName: "cart", wantOK: true},
+		{name: "started one tick after the profile ended", entities: []entity{profiledEntity("", 200_501, "cart")}, pid: 5000, exeName: "python"},
+		{
+			name:     "reused pid, the newer holder started a full resolution before the profile",
+			entities: []entity{profiledEntity("", 100_000, "old"), profiledEntity("", 199_900, "new")},
+			pid:      5000, exeName: "python", wantName: "new", wantOK: true,
+		},
+		{
+			name:     "reused pid, the newer holder started one tick inside the resolution",
+			entities: []entity{profiledEntity("", 100_000, "old"), profiledEntity("", 199_901, "new")},
+			pid:      5000, exeName: "python",
+		},
+		{
+			name:     "reused pid, the newer holder started one tick after the profile",
+			entities: []entity{profiledEntity("", 100_000, "old"), profiledEntity("", 200_501, "new")},
+			pid:      5000, exeName: "python", wantName: "old", wantOK: true,
+		},
+		{
+			name:     "reused pid, the newer holder held it during the profile",
+			entities: []entity{profiledEntity("", 100_000, "old"), profiledEntity("", 150_000, "new")},
+			pid:      5000, exeName: "python", wantName: "new", wantOK: true,
+		},
+		{
+			name:     "reused pid, the profile predates the newer holder",
+			entities: []entity{profiledEntity("", 100_000, "old"), profiledEntity("", 206_500, "new")},
+			pid:      5000, exeName: "python", wantName: "old", wantOK: true,
+		},
+		{
+			name:     "reused pid, the newer holder started during the profile",
+			entities: []entity{profiledEntity("", 100_000, "old"), profiledEntity("", 200_100, "new")},
+			pid:      5000, exeName: "python",
+		},
+		{
+			name:     "reused pid, the newer holder started within the boot time's resolution of the profile",
+			entities: []entity{profiledEntity("", 100_000, "old"), profiledEntity("", 199_950, "new")},
+			pid:      5000, exeName: "python",
+		},
+		{
+			name:     "reused pid, the newer holder is unnamed",
+			entities: []entity{profiledEntity("", 100_000, "old"), profiledEntity("", 150_000, "")},
+			pid:      5000, exeName: "python",
+		},
+		{
+			name:      "reused pid inside one container",
+			entities:  []entity{profiledEntity(ctr22, 100_000, "old"), profiledEntity(ctr22, 150_000, "new")},
+			container: ctr22, pid: 5000, exeName: "python", wantName: "new", wantOK: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			x, _ := newTestExtension(t, tt.entities...)
+
+			name, ok := x.ByProfilerPID(tt.container, tt.pid, tt.exeName, start, end)
+
+			assert.Equal(t, tt.wantOK, ok)
+			assert.Equal(t, tt.wantName, name)
+		})
+	}
+}
+
+func TestByProfilerPIDWithoutABootTime(t *testing.T) {
+	x, _ := newTestExtension(t)
+	x.snap.Store(newSnapshot(&response{HostName: "node-a", Entities: []entity{profiledEntity("", 100_000, "cart")}}, time.Time{}))
+
+	_, ok := x.ByProfilerPID("", 5000, "python", ticksAt(200_000), ticksAt(200_500))
+
+	assert.False(t, ok)
 }

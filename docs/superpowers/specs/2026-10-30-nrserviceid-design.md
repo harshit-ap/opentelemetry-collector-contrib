@@ -19,12 +19,12 @@ name across all of its telemetry.
 
 Goals:
 
-- One name per process: the processor writes the agent's `entity_name`, as served, to OBI, OTel SDK and
-  agent telemetry it can match to a process (section 7).
+- One name per process: the processor writes the agent's `entity_name`, as served, to OBI, OTel SDK,
+  eBPF profiler and agent telemetry it can match to a process (section 7).
 - Works in both deployments of section 4.
-- The collector needs nothing beyond reaching the agent's port and reading `/proc/<pid>/stat`, which
-  is world-readable unless `/proc` is mounted with `hidepid` or the collector's systemd unit sets
-  `ProtectProc` (6.4).
+- The collector needs nothing beyond reaching the agent's port and reading `/proc/stat` and
+  `/proc/<pid>/stat`; the second is world-readable unless `/proc` is mounted with `hidepid` or the
+  collector's systemd unit sets `ProtectProc` (6.4).
 
 Non-goals:
 
@@ -35,16 +35,16 @@ Non-goals:
   `container.id` only when the resource carries `k8s.container.name` or the pod has one container
   (`processor/k8sattributesprocessor/README.md:109-129`, `processor.go:378-412`), so a multi-container
   pod's resources without a container name stay unnamed.
-- Signals other than traces, metrics and logs.
 
 Anti-goals, each a failure even when everything else works:
 
 - Losing or holding back data. A lookup miss, an empty snapshot or an agent outage leaves telemetry as
   received, and the processor never fails or blocks a batch.
-- Adding `service.name` to a resource that has none. Infrastructure telemetry carries none so that New
-  Relic attaches it to the host.
+- Adding `service.name` to a trace, metric or log resource that has none. Infrastructure telemetry
+  carries none so that New Relic attaches it to the host.
 - Giving a process another process's name: through a PID read in the wrong PID namespace (API §6.2),
-  through PID reuse (API §7.4), or through a key several processes share when their names disagree.
+  through PID reuse (API §7.4) outside the profiler rule's accepted case (section 10), or through a
+  key several processes share when their names disagree.
 - Privileged code in the collector: BPF, or `/proc` reads gated by `CAP_SYS_PTRACE` or
   `CAP_DAC_READ_SEARCH`.
 
@@ -92,6 +92,10 @@ The READMEs state these requirements; the agent chart's changes are separate wor
   `k8s.*` attribute, reads its PID in the host PID namespace. A container started with
   `--network host` or `--uts host` shares the host's name with its own PID namespace; the executable
   check (6.4) is the only guard against such a sender's PID matching a host process.
+- The OpenTelemetry eBPF profiler runs beside them as a host process or a DaemonSet with `hostPID:
+  true`, and exports to the collector on its own host. There its `process.pid` is a host PID, beside
+  `container.id` too, under every `pid_namespace_translation_mode` (`tracer/tracer.go:62-74`,
+  `support/ebpf/tracemgmt.h:156-213` at `v0.0.202640`). The profiler rule (7.2) checks no host.
 - On Kubernetes the collector runs without `hostPID`, so its `/proc` shows its own PID namespace,
   whose start times match no host entity, and rule 5 does not resolve. The README requires that: a
   `hostNetwork` pod shares the node's name, and a `hostPID` collector would read that pod's
@@ -150,14 +154,20 @@ suggests backoff (section 10), and adds:
 
 ### 6.3 Snapshot and indexes
 
-Each successful poll builds a new immutable snapshot, the response's `host_name` plus the indexes
-below, and publishes it through an `atomic.Pointer` (API §7.1). The extension starts with an empty
-snapshot, so every lookup misses until the first successful poll.
+Each successful poll builds a new immutable snapshot, the response's `host_name`, the host's boot time
+and the indexes below, and publishes it through an `atomic.Pointer` (API §7.1). The extension starts
+with an empty snapshot, so every lookup misses until the first successful poll.
+
+The boot time is `btime` from `/proc/stat`, read on every poll because a step of the wall clock moves
+it. It converts `start_ts`, clock ticks since boot at USER_HZ=100 (API §4.1), to wall-clock time.
+`btime` is truncated to whole seconds, so a converted start can be up to a second early, never late. A failed read leaves it unset, which `ByProfilerPID` misses on, and is logged
+once at warn; the poll still succeeds.
 
 | Index | Key | Entry | Entities indexed |
 |---|---|---|---|
 | UPID | `upid` | one entity | all |
 | Host process | `(pid, start_ts)` | one entity | `ns_pid == pid`: the host PID namespace (API §6.2) |
+| Host PID | `pid` | entities | all; several when a reused PID's exited holder is still retained (API §6.3) |
 | Container | first 12 characters of `container_id` | entities | `container_id` of 12 or more characters |
 | OBI | `(obi_identity.name, obi_identity.instance)` | entities | non-null `obi_identity` |
 
@@ -176,6 +186,7 @@ type Resolver interface {
 	ByContainerPID(containerID string, nsPID uint32, exeName string) (name string, ok bool)
 	ByContainer(containerID string) (name string, ok bool)
 	ByHostPID(hostName string, pid uint32, exeName string) (name string, ok bool)
+	ByProfilerPID(containerID string, pid uint32, exeName string, start, end time.Time) (name string, ok bool)
 }
 ```
 
@@ -189,6 +200,7 @@ An entity is **named** when its `entity_name` is neither `""` nor one of the gen
 | `ByContainerPID` | Exactly one entity in the container has `ns_pid == nsPID` (`ns_pid` 0 never matches), it is named, and, when `exeName` is set, the executable check passes | §6.2, §7.4 |
 | `ByContainer` | At least one entity is in the container, and all of them are named with one `entity_name` | §7.4 |
 | `ByHostPID` | `hostName` is this host's; `/proc/<pid>/stat` gives a start time; the host-process index holds `(pid, start time)`; that entity is named; `exeName` is set and the executable check passes | §4, §7.4, §7.5 |
+| `ByProfilerPID` | The snapshot has a boot time; of the entities with host `pid` (within the container when `containerID` is set), those started by `end` hold it, and the latest of them is the match; with more than one holder, the match started no later than `start` minus the boot time's resolution; it is named; `exeName` is set and the executable check passes | §6.3, §7.4 |
 
 - **Container ID.** Everything up to and including the first `://` is stripped, an ID shorter than 12
   characters is a miss, and two IDs match when either is a prefix of the other (API §3).
@@ -221,7 +233,9 @@ processors:
 `extension` is a required `component.ID`. `Start` looks it up in `host.GetExtensions()` and fails,
 naming the ID, when it is absent or does not implement `nrserviceid.Resolver`. The lookup belongs in
 `Start` because a factory receives no `component.Host` (API §7.1). The processor handles traces,
-metrics and logs through `processorhelper`, with `WithStart` and `MutatesData: true`.
+metrics and logs through `processorhelper`, and profiles through `xprocessorhelper`, with `WithStart`
+and `MutatesData: true`. A profile's own attributes sit in the batch's shared dictionary, which the
+processor never reads; only profile resources are rewritten.
 
 ### 7.2 Rule selection
 
@@ -243,13 +257,23 @@ host PID names whatever host process holds that number (API §6.2).
 - A `process.pid` outside `1..4294967295` selects its rule and misses.
 - A resource with pod attributes, `process.pid` and no `container.id` selects no rule (section 2).
 
+A profile resource under a scope whose name's last path segment is `ebpf-profiler` comes from the
+eBPF profiler: `go.opentelemetry.io/ebpf-profiler` as a collector receiver
+(`collector/internal/metadata/generated_status.go:13`), its command path when standalone
+(`main.go:119`). It takes only the profiler rule, since rule 3 would read its host PID as
+container-local and can return a sibling's name. The rule calls `ByProfilerPID(container.id or "",
+process.pid, exe, start, end)` when the resource carries an integer `process.pid` in range and at least
+one profile, with `start` the earliest profile's `time_unix_nano` and `end` the latest profile's
+`time_unix_nano` plus `duration_nano`. A miss leaves the resource as received.
+
 ### 7.3 Rewrite
 
 A hit returns the name `N`.
 
 - Every `service.name` key on the resource that holds a string becomes `N`. OBI appends the app's own
   `OTEL_RESOURCE_ATTRIBUTES`, so a resource can carry two (`obi_service_name_processor_test.cc`,
-  `ReplacesEveryServiceNameKey`). A resource without `service.name` is left without one.
+  `ReplacesEveryServiceNameKey`). A trace, metric or log resource without `service.name` is left
+  without one; a profile resource without one gets `service.name` `N`, under any rule.
 - Rule 1 also sets every existing `appName` key to `N`, since the agent writes `appName` beside
   `service.name` (`entity_attribute_processor.cc`, `InjectEntityAttributes`).
 - Rule 2 also renames OBI's identity on the resource and on every metric data point under it, with the
@@ -286,6 +310,11 @@ Extension:
   ` (deleted)`; `ByHostPID` without an executable name (a miss); a foreign `host.name`, and this host's
   FQDN and upper-case name (both hits); `unknown` and `k8s-case` names (misses); set lookups whose names
   agree, disagree, or include an unnamed entity.
+- `ByProfilerPID`: a host and a container process; a container sibling whose `ns_pid` equals the
+  profiled host PID (not returned); a reused PID whose newer holder started before the profile (the
+  newer one), after it (the older one), during it or within the boot time's resolution of it (misses);
+  each boundary, at `end` and at `start` minus the resolution, and one tick past it; no boot time; a
+  poll whose `/proc/stat` is missing or has no parsable `btime`, warned once.
 - Lifecycle: the mdatagen-generated tests, `goleak`, `Shutdown` without `Start` and twice, and config
   validation of each rule in 6.1.
 
@@ -297,8 +326,11 @@ Processor, against a recording fake `Resolver`:
 - Two `service.name` keys, both rewritten; a resource without `service.name`, left without one;
   `appName` under rule 1; both `job` forms under rule 2; a `target.info` point under a resource without
   the OBI key, renamed from its own `service.name`.
-- `Start` failing for a missing extension and for one that is not a `Resolver`; traces, metrics and
-  logs passing through unchanged when every lookup misses.
+- `Start` failing for a missing extension and for one that is not a `Resolver`; traces, metrics, logs
+  and profiles passing through unchanged when every lookup misses.
+- The profiler rule for both scope-name forms and not for a name that only starts with
+  `ebpf-profiler`; a miss calling no resource rule; the window spanning every profile; a profile
+  resource gaining `service.name` under the profiler rule and under rule 3.
 
 End to end, by hand on a host running the agent with `ENTITY_ENDPOINT_ENABLED=true` (API §7.7).
 
@@ -341,6 +373,12 @@ modules at release time.
 | Every hit rewrites, whatever source the agent's name came from; `unknown` and `k8s-case` are no name | User, 2026-10-30 | Rewriting only with names that outrank OBI's (API §6.4), alone or with base names replacing `unknown_service*`: both keep a sender's own name on processes the agent names only by a Kubernetes Service or generated name, so such a process carries two names |
 | Rules 1 and 2 rely on a README precondition that the agent and OBI export to their own host's collector | User, 2026-10-30 | Comparing `host.name` when the resource carries one |
 | The agent chart's changes (section 4) are separate work in the agent repo | User, 2026-10-30 | - |
+| Profiles are a fourth signal, rewritten at the resource like traces and logs | User, 2026-11-03 | Waiting for the collector's profiles API to leave development |
+| eBPF profiler profiles take only a profiler rule, keyed by host PID | User, 2026-11-03 | Rules 1 to 5, under which rule 3 reads the profiler's host PID as container-local and can return a sibling's name |
+| A profile hit adds `service.name` when the resource has none | User, 2026-11-03 | Never adding, which leaves the profiles of processes without an SDK or `OTEL_SERVICE_NAME` unnamed |
+| A reused PID resolves by the profile's time window; an exited holder the agent still retains, whose PID a process with the same executable and no entity took, can lend that process its name | User, 2026-11-03 | Reading the holder's start time from a host `/proc` mounted into the collector pod, which is exact but adds a config key and a chart change |
+| The profiler is recognized by its scope name's last path segment, `ebpf-profiler` | Design | A config list of scope names, for a binary nobody renames |
+| `ByProfilerPID` requires an executable name | Design | Checking it only when sent, which leaves the accepted PID-reuse case with no guard |
 | A plain extension, not an observer | Design | `observer.Observable`: `receivercreator` rules must begin with one of its eight built-in endpoint types (API §7.3), so a process endpoint has no consumer, and the processor needs point lookups |
 | The interface sits in `pkg/nrserviceid` | Design | The processor requiring the extension module, whose component class may export only `NewFactory` |
 | `entity_name` as served | Design | Re-deriving the name from `apm_config`, `otel_config` and `base_entity_name` |

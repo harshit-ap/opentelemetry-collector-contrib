@@ -13,8 +13,10 @@ import (
 	"go.opentelemetry.io/collector/consumer/consumertest"
 	"go.opentelemetry.io/collector/pdata/plog"
 	"go.opentelemetry.io/collector/pdata/pmetric"
+	"go.opentelemetry.io/collector/pdata/pprofile"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 	"go.opentelemetry.io/collector/processor/processortest"
+	"go.opentelemetry.io/collector/processor/xprocessor"
 )
 
 func TestStart(t *testing.T) {
@@ -55,8 +57,10 @@ func TestStart(t *testing.T) {
 		require.NoError(t, err)
 		logs, err := f.CreateLogs(t.Context(), set, cfg, consumertest.NewNop())
 		require.NoError(t, err)
+		profiles, err := f.(xprocessor.Factory).CreateProfiles(t.Context(), set, cfg, consumertest.NewNop())
+		require.NoError(t, err)
 
-		for signal, p := range map[string]component.Component{"traces": traces, "metrics": metrics, "logs": logs} {
+		for signal, p := range map[string]component.Component{"traces": traces, "metrics": metrics, "logs": logs, "profiles": profiles} {
 			t.Run(tt.name+"/"+signal, func(t *testing.T) {
 				err := p.Start(t.Context(), hostWith(tt.extensions))
 				if tt.wantErr != "" {
@@ -126,6 +130,22 @@ func TestPipelines(t *testing.T) {
 
 		require.Len(t, sink.AllLogs(), 1)
 		assert.Equal(t, want, sink.AllLogs()[0].ResourceLogs().At(0).Resource().Attributes().AsRaw())
+		require.NoError(t, p.Shutdown(ctx))
+	})
+
+	t.Run("profiles", func(t *testing.T) {
+		sink := new(consumertest.ProfilesSink)
+		p, err := f.(xprocessor.Factory).CreateProfiles(ctx, set, cfg, sink)
+		require.NoError(t, err)
+		require.NoError(t, p.Start(ctx, host))
+		assert.True(t, p.Capabilities().MutatesData)
+
+		pd := pprofile.NewProfiles()
+		require.NoError(t, pd.ResourceProfiles().AppendEmpty().Resource().Attributes().FromRaw(resource))
+		require.NoError(t, p.ConsumeProfiles(ctx, pd))
+
+		require.Len(t, sink.AllProfiles(), 1)
+		assert.Equal(t, want, sink.AllProfiles()[0].ResourceProfiles().At(0).Resource().Attributes().AsRaw())
 		require.NoError(t, p.Shutdown(ctx))
 	})
 }

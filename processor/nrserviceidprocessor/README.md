@@ -6,7 +6,7 @@ telemetry, as resolved by the nrserviceid extension.
 
 | Status        |           |
 | ------------- |-----------|
-| Stability     | [development]: traces, metrics, logs   |
+| Stability     | [development]: traces, metrics, logs, profiles   |
 | Distributions | [] |
 | Issues        | [![Open issues](https://img.shields.io/github/issues-search/open-telemetry/opentelemetry-collector-contrib?query=is%3Aissue%20is%3Aopen%20label%3Aprocessor%2Fnrserviceid%20&label=open&color=orange&logo=opentelemetry)](https://github.com/open-telemetry/opentelemetry-collector-contrib/issues?q=is%3Aopen+is%3Aissue+label%3Aprocessor%2Fnrserviceid) [![Closed issues](https://img.shields.io/github/issues-search/open-telemetry/opentelemetry-collector-contrib?query=is%3Aissue%20is%3Aclosed%20label%3Aprocessor%2Fnrserviceid%20&label=closed&color=blue&logo=opentelemetry)](https://github.com/open-telemetry/opentelemetry-collector-contrib/issues?q=is%3Aclosed+is%3Aissue+label%3Aprocessor%2Fnrserviceid) |
 | Code coverage | [![codecov](https://codecov.io/github/open-telemetry/opentelemetry-collector-contrib/graph/main/badge.svg?component=processor_nrserviceid)](https://app.codecov.io/gh/open-telemetry/opentelemetry-collector-contrib/tree/main/?components%5B0%5D=processor_nrserviceid&displayType=list) |
@@ -51,11 +51,23 @@ On a hit, every string `service.name` on the resource becomes the agent's name; 
 string `appName`. Rule 2 also renames OBI's `job` on the resource and on metric data points, and an
 OBI `target.info` point that carries the OBI key itself is looked up on its own.
 
+### Profiles
+
+A profile resource gets the agent's name on a hit even when it has no `service.name`.
+
+A profile from the OpenTelemetry eBPF profiler takes only the profiler rule, because its
+`process.pid` is a host PID even beside `container.id`. The profiler is recognized by a scope name
+whose last path segment is `ebpf-profiler`: `go.opentelemetry.io/ebpf-profiler` as a collector
+receiver, its command path when standalone. The rule names the profile after the agent's process that
+held that host PID during the profile's time window, within `container.id` when the resource carries
+one, and requires an executable name.
+
 ## What it never does
 
-- Add `service.name`, `appName` or `job` where the telemetry has none.
+- Add `service.name` to traces, metrics or logs, or `appName` or `job` to any signal, where the
+  telemetry has none.
 - Drop data.
-- Touch span, span event, span link or log record attributes.
+- Touch span, span event, span link, log record, profile or sample attributes.
 
 ## Requirements
 
@@ -64,6 +76,10 @@ OBI `target.info` point that carries the OBI key itself is looked up on its own.
 - Rules 1 and 2 check no host: the agent and OBI must export to the collector on their own host.
 - Rule 5 trusts a sender whose `host.name` is this host's to report a host-namespace PID; a container
   started with `--network host` or `--uts host` breaks that, and only the executable check guards it.
+- The eBPF profiler runs in the host PID namespace (`hostPID: true` on Kubernetes), exports to the
+  collector on its own host, and, standalone, keeps its binary name `ebpf-profiler`.
+- The agent keeps an exited process for about two minutes, so a process that reused its PID, runs the
+  same executable and has no entity of its own yet can get the exited process's name on its profiles.
 
 ## Pipeline placement
 

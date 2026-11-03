@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"testing"
+	"time"
 
 	"github.com/newrelic-forks/opentelemetry-collector-contrib/pkg/nrserviceid"
 	"github.com/stretchr/testify/assert"
@@ -16,6 +17,7 @@ import (
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/plog"
 	"go.opentelemetry.io/collector/pdata/pmetric"
+	"go.opentelemetry.io/collector/pdata/pprofile"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 )
 
@@ -61,6 +63,10 @@ func (f *fakeResolver) ByContainer(containerID string) (string, bool) {
 
 func (f *fakeResolver) ByHostPID(hostName string, pid uint32, exeName string) (string, bool) {
 	return f.look(fmt.Sprintf("ByHostPID(%s,%d,%s)", hostName, pid, exeName))
+}
+
+func (f *fakeResolver) ByProfilerPID(containerID string, pid uint32, exeName string, start, end time.Time) (string, bool) {
+	return f.look(fmt.Sprintf("ByProfilerPID(%s,%d,%s,%d,%d)", containerID, pid, exeName, start.UnixNano(), end.UnixNano()))
 }
 
 // plainComponent is an extension that is not a Resolver.
@@ -557,7 +563,7 @@ func TestEveryServiceNameKeyIsRewritten(t *testing.T) {
 
 // Only the resource, and for metrics its data points, are rewritten; telemetry attributes are the
 // application's own.
-func TestSpanAndLogAttributesAreNeverTouched(t *testing.T) {
+func TestTelemetryAttributesAreNeverTouched(t *testing.T) {
 	resource := map[string]any{"container.id": testContainerID, "service.name": "old"}
 	own := map[string]any{"service.name": "old", "job": "old", "telemetry.distro.name": testDistro, "service.instance.id": "i1"}
 	r := &fakeResolver{hits: map[string]string{"ByContainer(" + testContainerID + ")": agentName, "ByOBI(old,i1)": agentName}}
@@ -595,6 +601,29 @@ func TestSpanAndLogAttributesAreNeverTouched(t *testing.T) {
 		rl = out.ResourceLogs().At(0)
 		assert.Equal(t, agentName, rl.Resource().Attributes().AsRaw()["service.name"])
 		assert.Equal(t, own, rl.ScopeLogs().At(0).LogRecords().At(0).Attributes().AsRaw())
+	})
+
+	t.Run("profiles", func(t *testing.T) {
+		pd := pprofile.NewProfiles()
+		rp := pd.ResourceProfiles().AppendEmpty()
+		require.NoError(t, rp.Resource().Attributes().FromRaw(resource))
+		dict := pd.Dictionary()
+		dict.StringTable().Append("", "service.name")
+		dict.AttributeTable().AppendEmpty()
+		attr := dict.AttributeTable().AppendEmpty()
+		attr.SetKeyStrindex(1)
+		attr.Value().SetStr("old")
+		profile := rp.ScopeProfiles().AppendEmpty().Profiles().AppendEmpty()
+		profile.AttributeIndices().Append(1)
+		profile.Samples().AppendEmpty().AttributeIndices().Append(1)
+		want := pprofile.NewProfiles()
+		pd.CopyTo(want)
+		want.ResourceProfiles().At(0).Resource().Attributes().PutStr("service.name", agentName)
+
+		out, err := p.processProfiles(t.Context(), pd)
+		require.NoError(t, err)
+
+		assert.Equal(t, want, out)
 	})
 }
 
@@ -642,6 +671,15 @@ func TestMissPassesEverySignalThrough(t *testing.T) {
 		}
 		return md
 	}
+	profilesOf := func() pprofile.Profiles {
+		pd := pprofile.NewProfiles()
+		for _, resource := range resources {
+			rp := pd.ResourceProfiles().AppendEmpty()
+			require.NoError(t, rp.Resource().Attributes().FromRaw(resource))
+			rp.ScopeProfiles().AppendEmpty().Profiles().AppendEmpty()
+		}
+		return pd
+	}
 
 	t.Run("traces", func(t *testing.T) {
 		in, want := tracesOf(), ptrace.NewTraces()
@@ -669,5 +707,14 @@ func TestMissPassesEverySignalThrough(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, want, out)
 		assert.Len(t, r.calls, wantCalls)
+	})
+	t.Run("profiles", func(t *testing.T) {
+		in, want := profilesOf(), pprofile.NewProfiles()
+		in.CopyTo(want)
+		r := &fakeResolver{}
+		out, err := (&nrServiceID{resolver: r}).processProfiles(t.Context(), in)
+		require.NoError(t, err)
+		assert.Equal(t, want, out)
+		assert.Len(t, r.calls, 5)
 	})
 }
