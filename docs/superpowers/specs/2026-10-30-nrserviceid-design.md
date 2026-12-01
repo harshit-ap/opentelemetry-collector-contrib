@@ -1,6 +1,6 @@
 # nrserviceid: service names from the eBPF agent's entity endpoint - Design
 
-Ticket: NR-642957. Branch: `hsinghlodha/NR-642957/nr-service-id-extension`, cut from `pre-release`.
+Tickets: NR-642957, and NR-654503 for dropping OBI data (7.4). Branch: `hsinghlodha/NR-642957/nr-service-id-extension`, cut from `pre-release`.
 
 ## 1. Intent
 
@@ -21,6 +21,8 @@ Goals:
 
 - One name per process: the processor writes the agent's `entity_name`, as served, to OBI, OTel SDK,
   eBPF profiler and agent telemetry it can match to a process (section 7).
+- One copy per process: OBI's telemetry for a process with a New Relic APM agent attached is dropped
+  (7.4).
 - Works in both deployments of section 4.
 - The collector needs nothing beyond reaching the agent's port and reading `/proc/stat` and
   `/proc/<pid>/stat`; the second is world-readable unless `/proc` is mounted with `hidepid` or the
@@ -38,8 +40,8 @@ Non-goals:
 
 Anti-goals, each a failure even when everything else works:
 
-- Losing or holding back data. A lookup miss, an empty snapshot or an agent outage leaves telemetry as
-  received, and the processor never fails or blocks a batch.
+- Losing or holding back data outside the drop of 7.4. A lookup miss or an empty snapshot leaves
+  telemetry as received, and the processor never fails or blocks a batch.
 - Adding `service.name` to a trace, metric or log resource that has none. Infrastructure telemetry
   carries none so that New Relic attaches it to the host.
 - Giving a process another process's name: through a PID read in the wrong PID namespace (API §6.2),
@@ -107,7 +109,7 @@ The READMEs state these requirements; the agent chart's changes are separate wor
 |---|---|---|---|
 | `pkg/nrserviceid` | `pkg` | stdlib only | The `Resolver` interface (6.4) |
 | `extension/nrserviceidextension` | `extension`, type `nrserviceid` | `pkg/nrserviceid` | Config, poller, snapshot and its indexes, the `/proc/<pid>/stat` read |
-| `processor/nrserviceidprocessor` | `processor`, type `nrserviceid` | `pkg/nrserviceid`, not the extension | Config, rule selection, rewrite |
+| `processor/nrserviceidprocessor` | `processor`, type `nrserviceid` | `pkg/nrserviceid`, not the extension | Config, rule selection, rewrite, OBI drop |
 
 The processor finds the extension at run time and type-asserts it to `nrserviceid.Resolver`, so the
 interface lives in a module both sides require, and `pkg` is the class `.checkapi.yaml` lets export it.
@@ -147,9 +149,9 @@ suggests backoff (section 10), and adds:
   at about 2.4 MB.
 - A 200 whose body has no `entities` array (`null`, `{}`, `"entities": null`) is a failed poll: the
   agent always sends it (API §4), so its absence means another server on the port.
-- The decoder reads only the fields section 6.3 indexes or returns: `host_name`, and per entity `upid`,
-  `pid`, `start_ts`, `ns_pid`, `exe_path`, `entity_name`, `container_id` and `obi_identity` (a pointer,
-  API §4).
+- The decoder reads only the fields sections 6.3 and 6.4 use: `host_name`, and per entity `upid`, `pid`,
+  `start_ts`, `ns_pid`, `exe_path`, `entity_name`, `container_id`, `obi_identity` (a pointer, API §4)
+  and `apm_attached`.
 - `Shutdown` stops the poller and waits for it. It is safe without `Start` and when called twice.
 
 ### 6.3 Snapshot and indexes
@@ -178,11 +180,12 @@ API §7.4's by-container-process lookup is the container index filtered by `ns_p
 ```go
 package nrserviceid
 
-// Resolver returns the agent's entity_name for the process a telemetry key identifies.
-// A hit always returns a usable name.
+// Resolver looks up what the agent knows about the process a telemetry key identifies.
+// A name lookup's hit always returns a usable name.
 type Resolver interface {
 	ByUPID(upid string) (name string, ok bool)
 	ByOBI(serviceName, instanceID string) (name string, ok bool)
+	APMAttachedByOBI(serviceName, instanceID string) bool
 	ByContainerPID(containerID string, nsPID uint32, exeName string) (name string, ok bool)
 	ByContainer(containerID string) (name string, ok bool)
 	ByHostPID(hostName string, pid uint32, exeName string) (name string, ok bool)
@@ -197,6 +200,7 @@ An entity is **named** when its `entity_name` is neither `""` nor one of the gen
 |---|---|---|
 | `ByUPID` | The entity with that `upid` is named | §6.2 |
 | `ByOBI` | At least one entity has that OBI identity, and all of them are named with one `entity_name` | §6.2 |
+| `APMAttachedByOBI` | At least one entity with that OBI identity, named or not, has `apm_attached` true | §4.1, §6.2 |
 | `ByContainerPID` | Exactly one entity in the container has `ns_pid == nsPID` (`ns_pid` 0 never matches), it is named, and, when `exeName` is set, the executable check passes | §6.2, §7.4 |
 | `ByContainer` | At least one entity is in the container, and all of them are named with one `entity_name` | §7.4 |
 | `ByHostPID` | `hostName` is this host's; `/proc/<pid>/stat` gives a start time; the host-process index holds `(pid, start time)`; that entity is named; `exeName` is set and the executable check passes | §4, §7.4, §7.5 |
@@ -290,6 +294,34 @@ A hit returns the name `N`.
 Every metric data point is checked for the rule 2 key, a cost proportional to point count; it can be
 limited to resources that select no rule or rule 2 if a profile shows it matters.
 
+### 7.4 Dropping OBI data
+
+A New Relic APM agent's data goes straight to New Relic, and OBI's default
+`exclude_otel_instrumented_services: true` (`pkg/obi/config.go:334`) skips only services already
+instrumented with OpenTelemetry, so a process with an APM agent attached reaches New Relic twice. The
+processor drops OBI's copy when `APMAttachedByOBI` reports true for its OBI key, before any name lookup
+for that key:
+
+- A trace, metric or log resource that selects rule 2 is dropped whole.
+- A metric data point that carries the rule 2 key itself (7.3) is dropped on its own key. A metric,
+  scope or resource that had entries and has none left after the drop is removed; one that arrived
+  empty stays.
+- Profiles are never dropped: a profile resource that selects rule 2 is renamed as in 7.3.
+
+The agent sets `apm_attached` when the process connects to a New Relic APM collector or daemon (API
+§4.1), and, for a server on a traced protocol, when it finds New Relic APM configuration on the process.
+Which configuration counts differs by language, for example a located `newrelic.yml`, `newrelic.ini` or
+`newrelic.js`, or a `NEW_RELIC_LICENSE_KEY` or `NEW_RELIC_LABELS` variable; `NEW_RELIC_APP_NAME` alone
+never does (agent `source_connector.cc:402-421`; `ReadAPMConfig` in `apm_otel_config_reader.cc`). It is
+false until then, so OBI data sent earlier is kept (API §6.3). A failed poll keeps the last good
+snapshot (6.2), so during an agent outage drops follow that snapshot.
+
+`processorhelper` counts the items of traces, metrics and logs in and out of the processor at the
+default telemetry level (`otelcol_processor_incoming_items`, `otelcol_processor_outgoing_items`;
+collector `service/internal/metricviews/views.go` at `v0.162.0` drops only
+`otelcol_processor_internal_duration` below `detailed`). The processor removes nothing else, so the
+difference counts the drops.
+
 ## 8. Testing
 
 Every module runs `go test -race` locally on any platform; nothing needs Linux or root. Each lookup
@@ -315,6 +347,10 @@ Extension:
   newer one), after it (the older one), during it or within the boot time's resolution of it (misses);
   each boundary, at `end` and at `start` minus the resolution, and one tick past it; no boot time; a
   poll whose `/proc/stat` is missing or has no parsable `btime`, warned once.
+- `APMAttachedByOBI`: attached and not; one attached entity among several sharing the key, their names
+  agreeing or not (hits); an unnamed attached entity (a hit); a null `obi_identity`; and the API §4.2
+  example decoded with only `otel_attached` (a miss), with `apm_attached` under either
+  `apm_data_reporting`, and with neither.
 - Lifecycle: the mdatagen-generated tests, `goleak`, `Shutdown` without `Start` and twice, and config
   validation of each rule in 6.1.
 
@@ -331,6 +367,11 @@ Processor, against a recording fake `Resolver`:
 - The profiler rule for both scope-name forms and not for a name that only starts with
   `ebpf-profiler`; a miss calling no resource rule; the window spanning every profile; a profile
   resource gaining `service.name` under the profiler rule and under rule 3.
+- The OBI drop (7.4): a rule 2 resource dropped whole from traces, metrics and logs with no name lookup;
+  a rule 1 resource, and a resource or point without OBI's distro name, carrying the attached key, kept;
+  for every point type, a `target.info` point dropped with the metric, scope and resource it empties,
+  each of them kept when it holds another entry or arrived empty; a profile resource with an attached
+  key renamed and kept.
 
 End to end, by hand on a host running the agent with `ENTITY_ENDPOINT_ENABLED=true` (API §7.7).
 
@@ -366,7 +407,10 @@ modules at release time.
 | Decision | By | Rejected alternative, and why |
 |---|---|---|
 | The agent's entity endpoint is the naming source | User, 2026-10-30 | Porting the agent's naming to Go (`/proc` scanning, APM and OTel config readers, a uprobe on OBI), which puts privileged BPF code in the collector |
-| One name per process; never add a `service.name`; never drop data | User, 2026-10-30 | - |
+| One name per process; never add a `service.name` | User, 2026-10-30 | - |
+| OBI's traces, metrics and logs are dropped for a process with a New Relic APM agent attached (`apm_attached`), and nothing else is dropped | User, 2026-12-01 | Gating on `apm_data_reporting`, the agent's switch for its own APM output: it is false for every entity under `REPORT_APM_DATA=false`, so all OBI data would go; it ignores attach under `REPORT_APM_DATA=true`, so none would; and it is false for unnamed and filtered entities with no APM agent. Also gating on `otel_attached`, which the agent sets from a non-empty `OTEL_SERVICE_NAME` or `OTEL_EXPORTER_OTLP_*` variable, wherever the SDK exports (`apm_otel_config_reader.cc:948-957,985-988`), while OBI's default exclusion already skips OTel-instrumented services |
+| One attached entity among those sharing an OBI key is enough, named or not | User, 2026-11-24 | - |
+| A process with New Relic APM configuration but no running APM agent, which the agent also marks `apm_attached` (7.4), loses its OBI data | User, 2026-12-01 | - |
 | Collector and agent are colocated, as Kubernetes DaemonSets or as host processes | User, 2026-10-30 | - |
 | `container.id` is the only container scope | User, 2026-10-30 | Pod-UID and pod-name rules: the container ID is unique on the host, and the agent derives its `container_id` from the process's cgroup, matching it against the pod's container statuses only to find `container_name` (`kube_attribute_processor.cc:392-419`) |
 | The bare host-PID rule (rule 5) is kept | User, 2026-10-30 | Dropping it, which leaves the on-host deployment's SDK telemetry unnamed |
@@ -388,6 +432,9 @@ modules at release time.
 | `host.name` matches the agent's name ignoring case, or as its FQDN | Design | A `host_name` override in config, which serves one spelling only |
 | A `stat` read failure is a miss | Design | API §7.4's fallback to the bare-PID index, which on-host can match an exited process the PID's new holder replaced |
 | Retry at the next tick | Design | Exponential backoff, which buys nothing against one loopback request per interval |
+| The attach check is its own `Resolver` method, `APMAttachedByOBI` | Design | Returning the flag from `ByOBI`, whose hit needs every entity named with one name, a condition the drop does not share |
+| Only the metrics, scopes and resources the drop empties are removed | Design | Removing every empty one, as `filterprocessor` does (`metrics.go:199-239`), which also removes what other senders sent empty |
+| Drops are counted by `processorhelper`'s item counters (7.4) | Design | A dedicated counter or a rate-limited log line, which repeats incoming minus outgoing |
 | No self-telemetry and no conflict logging | Design | Counters per rule and a rate-limited conflict log, added once operating the processor shows the need |
 | `poll_interval` 10 s, `timeout` 2 s | Design | API §7.2 suggests 5-30 s and a timeout well under the interval |
 

@@ -163,6 +163,40 @@ func TestPollPublishesTheAgentExamples(t *testing.T) {
 	assert.False(t, ok)
 }
 
+// The API example has an OTel SDK attached and apm_data_reporting false; only apm_attached counts.
+func TestPollDecodesAPMAttached(t *testing.T) {
+	withOBI := strings.Replace(readTestdata(t, "k8s_entity.json"),
+		`"obi_identity": null`, `"obi_identity": {"name": "cart", "instance": "i-1"}`, 1)
+	tests := []struct {
+		name                 string
+		apm, otel, reporting string
+		wantAttached         bool
+	}{
+		{name: "OTel SDK only, as served", apm: `"apm_attached": false`, otel: `"otel_attached": true`, reporting: `"apm_data_reporting": false`},
+		{name: "APM agent", apm: `"apm_attached": true`, otel: `"otel_attached": false`, reporting: `"apm_data_reporting": false`, wantAttached: true},
+		{name: "APM agent, agent reporting APM data", apm: `"apm_attached": true`, otel: `"otel_attached": false`, reporting: `"apm_data_reporting": true`, wantAttached: true},
+		{name: "neither", apm: `"apm_attached": false`, otel: `"otel_attached": false`, reporting: `"apm_data_reporting": false`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := strings.Replace(withOBI, `"apm_attached": false`, tt.apm, 1)
+			body = strings.Replace(body, `"otel_attached": true`, tt.otel, 1)
+			body = strings.Replace(body, `"apm_data_reporting": false`, tt.reporting, 1)
+			for _, field := range []string{tt.apm, tt.otel, tt.reporting} {
+				require.Contains(t, body, field)
+			}
+			f := newPollFixture(t, serveBody(body))
+
+			f.poll()
+
+			assert.Equal(t, tt.wantAttached, f.x.APMAttachedByOBI("cart", "i-1"))
+			name, ok := f.x.ByOBI("cart", "i-1")
+			assert.True(t, ok)
+			assert.Equal(t, "cart-otel", name)
+		})
+	}
+}
+
 func TestPollPublishesAnUnnamedHostEntity(t *testing.T) {
 	f := newPollFixture(t, serveBody(readTestdata(t, "host_entity.json")))
 	f.x.procRoot = t.TempDir()

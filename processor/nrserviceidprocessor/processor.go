@@ -45,38 +45,70 @@ func (p *nrServiceID) start(_ context.Context, host component.Host) error {
 }
 
 func (p *nrServiceID) processTraces(_ context.Context, td ptrace.Traces) (ptrace.Traces, error) {
-	for _, rs := range td.ResourceSpans().All() {
+	td.ResourceSpans().RemoveIf(func(rs ptrace.ResourceSpans) bool {
+		if p.attachedOBI(rs.Resource().Attributes()) {
+			return true
+		}
 		p.processResource(rs.Resource().Attributes())
-	}
+		return false
+	})
 	return td, nil
 }
 
+// Of the metrics, scopes and resources under a kept resource, only those that dropped points leave
+// empty are removed; ones that arrived empty stay.
 func (p *nrServiceID) processMetrics(_ context.Context, md pmetric.Metrics) (pmetric.Metrics, error) {
-	for _, rm := range md.ResourceMetrics().All() {
-		name, _, old, obiHit := p.processResource(rm.Resource().Attributes())
-		for _, sm := range rm.ScopeMetrics().All() {
-			for _, m := range sm.Metrics().All() {
-				forEachPoint(m, func(attrs pcommon.Map) {
-					// OBI's target.info carries its identity on the point, whatever the resource holds.
-					if obiName, instance, ok := obiKey(attrs); ok {
-						if newName, hit := p.resolver.ByOBI(obiName, instance); hit {
-							renameOBI(attrs, obiName, newName)
-						}
-					} else if obiHit {
-						renameOBI(attrs, old, name)
-					}
-				})
-			}
+	md.ResourceMetrics().RemoveIf(func(rm pmetric.ResourceMetrics) bool {
+		if p.attachedOBI(rm.Resource().Attributes()) {
+			return true
 		}
-	}
+		name, _, old, obiHit := p.processResource(rm.Resource().Attributes())
+		dropPoint := func(attrs pcommon.Map) bool {
+			// OBI's target.info carries its identity on the point, whatever the resource holds.
+			if obiName, instance, ok := obiKey(attrs); ok {
+				if p.resolver.APMAttachedByOBI(obiName, instance) {
+					return true
+				}
+				if newName, hit := p.resolver.ByOBI(obiName, instance); hit {
+					renameOBI(attrs, obiName, newName)
+				}
+			} else if obiHit {
+				renameOBI(attrs, old, name)
+			}
+			return false
+		}
+		scopes := rm.ScopeMetrics()
+		hadScopes := scopes.Len()
+		scopes.RemoveIf(func(sm pmetric.ScopeMetrics) bool {
+			metrics := sm.Metrics()
+			hadMetrics := metrics.Len()
+			metrics.RemoveIf(func(m pmetric.Metric) bool { return removePoints(m, dropPoint) })
+			return hadMetrics > 0 && metrics.Len() == 0
+		})
+		return hadScopes > 0 && scopes.Len() == 0
+	})
 	return md, nil
 }
 
 func (p *nrServiceID) processLogs(_ context.Context, ld plog.Logs) (plog.Logs, error) {
-	for _, rl := range ld.ResourceLogs().All() {
+	ld.ResourceLogs().RemoveIf(func(rl plog.ResourceLogs) bool {
+		if p.attachedOBI(rl.Resource().Attributes()) {
+			return true
+		}
 		p.processResource(rl.Resource().Attributes())
-	}
+		return false
+	})
 	return ld, nil
+}
+
+// attachedOBI reports whether the resource takes rule 2 and its process has a New Relic APM agent
+// attached, whose own data makes OBI's a duplicate. OBI's own exclusion covers OTel SDKs.
+func (p *nrServiceID) attachedOBI(attrs pcommon.Map) bool {
+	if upid, _ := strAttr(attrs, "upid"); upid != "" {
+		return false
+	}
+	name, instance, ok := obiKey(attrs)
+	return ok && p.resolver.APMAttachedByOBI(name, instance)
 }
 
 // The eBPF profiler's process.pid is a host PID even beside container.id, so its profiles take only
@@ -196,29 +228,36 @@ func (p *nrServiceID) processResource(attrs pcommon.Map) (name string, hit bool,
 	return name, true, "", false
 }
 
-func forEachPoint(m pmetric.Metric, f func(attrs pcommon.Map)) {
+// removePoints removes the data points drop reports true for, and reports whether that emptied the metric.
+func removePoints(m pmetric.Metric, drop func(attrs pcommon.Map) bool) bool {
 	switch m.Type() {
 	case pmetric.MetricTypeGauge:
-		for _, dp := range m.Gauge().DataPoints().All() {
-			f(dp.Attributes())
-		}
+		dps := m.Gauge().DataPoints()
+		had := dps.Len()
+		dps.RemoveIf(func(dp pmetric.NumberDataPoint) bool { return drop(dp.Attributes()) })
+		return had > 0 && dps.Len() == 0
 	case pmetric.MetricTypeSum:
-		for _, dp := range m.Sum().DataPoints().All() {
-			f(dp.Attributes())
-		}
+		dps := m.Sum().DataPoints()
+		had := dps.Len()
+		dps.RemoveIf(func(dp pmetric.NumberDataPoint) bool { return drop(dp.Attributes()) })
+		return had > 0 && dps.Len() == 0
 	case pmetric.MetricTypeHistogram:
-		for _, dp := range m.Histogram().DataPoints().All() {
-			f(dp.Attributes())
-		}
+		dps := m.Histogram().DataPoints()
+		had := dps.Len()
+		dps.RemoveIf(func(dp pmetric.HistogramDataPoint) bool { return drop(dp.Attributes()) })
+		return had > 0 && dps.Len() == 0
 	case pmetric.MetricTypeExponentialHistogram:
-		for _, dp := range m.ExponentialHistogram().DataPoints().All() {
-			f(dp.Attributes())
-		}
+		dps := m.ExponentialHistogram().DataPoints()
+		had := dps.Len()
+		dps.RemoveIf(func(dp pmetric.ExponentialHistogramDataPoint) bool { return drop(dp.Attributes()) })
+		return had > 0 && dps.Len() == 0
 	case pmetric.MetricTypeSummary:
-		for _, dp := range m.Summary().DataPoints().All() {
-			f(dp.Attributes())
-		}
+		dps := m.Summary().DataPoints()
+		had := dps.Len()
+		dps.RemoveIf(func(dp pmetric.SummaryDataPoint) bool { return drop(dp.Attributes()) })
+		return had > 0 && dps.Len() == 0
 	}
+	return false
 }
 
 // renameOBI is the agent's RenameIdentity: a service.name equal to old becomes name, and a job equal

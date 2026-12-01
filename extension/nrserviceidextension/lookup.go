@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -42,6 +43,13 @@ func (x *serviceIDExtension) ByUPID(upid string) (string, bool) {
 
 func (x *serviceIDExtension) ByOBI(serviceName, instanceID string) (string, bool) {
 	return agreedName(x.snap.Load().byOBI[obiIdentity{Name: serviceName, Instance: instanceID}])
+}
+
+// APMAttachedByOBI ignores whether the entities are named: an attached agent reports the process either way.
+func (x *serviceIDExtension) APMAttachedByOBI(serviceName, instanceID string) bool {
+	return slices.ContainsFunc(x.snap.Load().byOBI[obiIdentity{Name: serviceName, Instance: instanceID}], func(e *entity) bool {
+		return e.APMAttached
+	})
 }
 
 func (x *serviceIDExtension) ByContainerPID(containerID string, nsPID uint32, exeName string) (string, bool) {

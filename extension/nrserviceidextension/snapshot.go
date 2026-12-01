@@ -23,6 +23,7 @@ type entity struct {
 	EntityName  string       `json:"entity_name"`
 	ContainerID string       `json:"container_id"`
 	OBIIdentity *obiIdentity `json:"obi_identity"`
+	APMAttached bool         `json:"apm_attached"`
 }
 
 type obiIdentity struct {

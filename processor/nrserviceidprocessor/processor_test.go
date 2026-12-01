@@ -29,12 +29,15 @@ const (
 var extID = component.MustNewID("nrserviceid")
 
 // fakeResolver records each call as "Method(arg,...)" and hits only the calls named in hits.
+// APMAttachedByOBI calls go to attachedCalls, so calls holds only the name lookups rule selection made.
 type fakeResolver struct {
 	component.StartFunc
 	component.ShutdownFunc
 
-	hits  map[string]string
-	calls []string
+	hits          map[string]string
+	calls         []string
+	attached      map[string]bool
+	attachedCalls []string
 }
 
 var _ nrserviceid.Resolver = (*fakeResolver)(nil)
@@ -51,6 +54,12 @@ func (f *fakeResolver) ByUPID(upid string) (string, bool) {
 
 func (f *fakeResolver) ByOBI(serviceName, instanceID string) (string, bool) {
 	return f.look("ByOBI(" + serviceName + "," + instanceID + ")")
+}
+
+func (f *fakeResolver) APMAttachedByOBI(serviceName, instanceID string) bool {
+	call := "APMAttachedByOBI(" + serviceName + "," + instanceID + ")"
+	f.attachedCalls = append(f.attachedCalls, call)
+	return f.attached[call]
 }
 
 func (f *fakeResolver) ByContainerPID(containerID string, nsPID uint32, exeName string) (string, bool) {
@@ -627,7 +636,7 @@ func TestTelemetryAttributesAreNeverTouched(t *testing.T) {
 	})
 }
 
-// When every lookup misses, each signal comes out exactly as it went in.
+// When every lookup misses, the attach check included, each signal comes out exactly as it went in.
 func TestMissPassesEverySignalThrough(t *testing.T) {
 	resources := []map[string]any{
 		{"upid": "1:2:3", "service.name": "old", "appName": "old-app"},
@@ -689,6 +698,7 @@ func TestMissPassesEverySignalThrough(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, want, out)
 		assert.Len(t, r.calls, 5)
+		assert.Equal(t, []string{"APMAttachedByOBI(svc,i1)"}, r.attachedCalls)
 	})
 	t.Run("logs", func(t *testing.T) {
 		in, want := logsOf(), plog.NewLogs()
@@ -698,6 +708,7 @@ func TestMissPassesEverySignalThrough(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, want, out)
 		assert.Len(t, r.calls, 5)
+		assert.Equal(t, []string{"APMAttachedByOBI(svc,i1)"}, r.attachedCalls)
 	})
 	t.Run("metrics", func(t *testing.T) {
 		in, want := metricsOf(), pmetric.NewMetrics()
@@ -707,6 +718,8 @@ func TestMissPassesEverySignalThrough(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, want, out)
 		assert.Len(t, r.calls, wantCalls)
+		// The OBI resource and the six points that carry their own OBI key.
+		assert.Len(t, r.attachedCalls, 1+6)
 	})
 	t.Run("profiles", func(t *testing.T) {
 		in, want := profilesOf(), pprofile.NewProfiles()
@@ -716,5 +729,6 @@ func TestMissPassesEverySignalThrough(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, want, out)
 		assert.Len(t, r.calls, 5)
+		assert.Empty(t, r.attachedCalls)
 	})
 }

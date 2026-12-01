@@ -158,6 +158,58 @@ func TestByOBI(t *testing.T) {
 	}
 }
 
+func apmOBIEntity(entityName string, apm bool) entity {
+	e := obiEntity(entityName)
+	e.APMAttached = apm
+	return e
+}
+
+func TestAPMAttachedByOBI(t *testing.T) {
+	keyless := named("cart-otel")
+	keyless.APMAttached = true
+	tests := []struct {
+		name     string
+		entities []entity
+		svc, id  string
+		want     bool
+	}{
+		{name: "attached", entities: []entity{apmOBIEntity("cart-apm", true)}, svc: "cart", id: "i-1", want: true},
+		{name: "not attached", entities: []entity{apmOBIEntity("cart-apm", false)}, svc: "cart", id: "i-1"},
+		{
+			name:     "one of several attached",
+			entities: []entity{apmOBIEntity("cart-apm", false), apmOBIEntity("cart-apm", true), apmOBIEntity("cart-apm", false)},
+			svc:      "cart", id: "i-1", want: true,
+		},
+		{
+			name:     "none of several attached",
+			entities: []entity{apmOBIEntity("cart-apm", false), apmOBIEntity("cart-apm", false)},
+			svc:      "cart", id: "i-1",
+		},
+		{
+			name:     "one of several attached, names disagreeing",
+			entities: []entity{apmOBIEntity("cart-a", false), apmOBIEntity("cart-b", true)},
+			svc:      "cart", id: "i-1", want: true,
+		},
+		{name: "attached but unnamed", entities: []entity{apmOBIEntity("", true)}, svc: "cart", id: "i-1", want: true},
+		{name: "other instance", entities: []entity{apmOBIEntity("cart-apm", true)}, svc: "cart", id: "i-2"},
+		{name: "other service", entities: []entity{apmOBIEntity("cart-apm", true)}, svc: "pay", id: "i-1"},
+		{name: "null identity not indexed", entities: []entity{keyless}, svc: "", id: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			x, _ := newTestExtension(t, tt.entities...)
+
+			assert.Equal(t, tt.want, x.APMAttachedByOBI(tt.svc, tt.id))
+		})
+	}
+}
+
+func TestAPMAttachedByOBIBeforeFirstPoll(t *testing.T) {
+	x := newExtension(createDefaultConfig().(*Config), componenttest.NewNopTelemetrySettings())
+
+	assert.False(t, x.APMAttachedByOBI("cart", "i-1"))
+}
+
 func ctrEntity(containerID string, nsPID uint32, entityName string) entity {
 	return entity{ContainerID: containerID, NSPID: nsPID, PID: nsPID + 1000, EntityName: entityName, ExePath: "/usr/local/bin/python3.11"}
 }
