@@ -46,7 +46,8 @@ Anti-goals, each a failure even when everything else works:
   carries none so that New Relic attaches it to the host.
 - Giving a process another process's name: through a PID read in the wrong PID namespace (API §6.2),
   through PID reuse (API §7.4) outside the profiler rule's accepted case (section 10), or through a
-  key several processes share when their names disagree.
+  key several processes share when their names disagree. Of the shared keys, only OBI's gives an
+  unnamed process's data the name of the named processes sharing it (section 10).
 - Privileged code in the collector: BPF, or `/proc` reads gated by `CAP_SYS_PTRACE` or
   `CAP_DAC_READ_SEARCH`.
 
@@ -199,7 +200,7 @@ An entity is **named** when its `entity_name` is neither `""` nor one of the gen
 | Method | Hit when | API |
 |---|---|---|
 | `ByUPID` | The entity with that `upid` is named | §6.2 |
-| `ByOBI` | At least one entity has that OBI identity, and all of them are named with one `entity_name` | §6.2 |
+| `ByOBI` | At least one entity with that OBI identity is named, and all the named ones carry one `entity_name`; unnamed ones are skipped | §6.2 |
 | `APMAttachedByOBI` | At least one entity with that OBI identity, named or not, has `apm_attached` true | §4.1, §6.2 |
 | `ByContainerPID` | Exactly one entity in the container has `ns_pid == nsPID` (`ns_pid` 0 never matches), it is named, and, when `exeName` is set, the executable check passes | §6.2, §7.4 |
 | `ByContainer` | At least one entity is in the container, and all of them are named with one `entity_name` | §7.4 |
@@ -341,7 +342,8 @@ Extension:
   `python` against `python3.11` (a pass) and `java` against `node` (a miss); an `exe_path` ending in
   ` (deleted)`; `ByHostPID` without an executable name (a miss); a foreign `host.name`, and this host's
   FQDN and upper-case name (both hits); `unknown` and `k8s-case` names (misses); set lookups whose names
-  agree, disagree, or include an unnamed entity.
+  agree, disagree, or include an unnamed entity (`ByOBI` skips it, `ByContainer` misses); a `ByOBI`
+  call leaving the snapshot unchanged.
 - `ByProfilerPID`: a host and a container process; a container sibling whose `ns_pid` equals the
   profiled host PID (not returned); a reused PID whose newer holder started before the profile (the
   newer one), after it (the older one), during it or within the boot time's resolution of it (misses);
@@ -426,13 +428,14 @@ modules at release time.
 | A plain extension, not an observer | Design | `observer.Observable`: `receivercreator` rules must begin with one of its eight built-in endpoint types (API §7.3), so a process endpoint has no consumer, and the processor needs point lookups |
 | The interface sits in `pkg/nrserviceid` | Design | The processor requiring the extension module, whose component class may export only `NewFactory` |
 | `entity_name` as served | Design | Re-deriving the name from `apm_config`, `otel_config` and `base_entity_name` |
-| A set lookup hits only when every match is named and all agree | Design | Ignoring unnamed matches, which hands a neighbour's name to a process the agent left unnamed |
+| `ByContainer` hits only when every match is named and all agree | Design | Ignoring unnamed matches, which hands a neighbour's name to a process the agent left unnamed |
+| `ByOBI` skips unnamed matches, so an unnamed process's OBI data takes its named neighbour's name | User, 2026-12-03 | Requiring every match named, which leaves a container's OBI data under OBI's own name: the processes of one container share OBI's key (API §6.2; in Docker, OBI v1.0.0 used the container name for both `service.name` and `service.instance.id`, seen in its OTLP export on 2026-12-03), its data carries no PID to tell them apart, and the agent can leave some of them unnamed (API §4.1 `entity_name`) |
 | Rule 5 requires an executable name; rule 3 checks one when present | Design | No executable requirement on rule 5, whose only other guards cannot tell a host-named container's PID from a host PID (section 4) |
 | The executable check ignores version suffixes | Design | Exact base names, under which Python never matches (6.4) |
 | `host.name` matches the agent's name ignoring case, or as its FQDN | Design | A `host_name` override in config, which serves one spelling only |
 | A `stat` read failure is a miss | Design | API §7.4's fallback to the bare-PID index, which on-host can match an exited process the PID's new holder replaced |
 | Retry at the next tick | Design | Exponential backoff, which buys nothing against one loopback request per interval |
-| The attach check is its own `Resolver` method, `APMAttachedByOBI` | Design | Returning the flag from `ByOBI`, whose hit needs every entity named with one name, a condition the drop does not share |
+| The attach check is its own `Resolver` method, `APMAttachedByOBI` | Design | Returning the flag from `ByOBI`, whose hit depends on the entities' names, which the drop ignores |
 | Only the metrics, scopes and resources the drop empties are removed | Design | Removing every empty one, as `filterprocessor` does (`metrics.go:199-239`), which also removes what other senders sent empty |
 | Drops are counted by `processorhelper`'s item counters (7.4) | Design | A dedicated counter or a rate-limited log line, which repeats incoming minus outgoing |
 | No self-telemetry and no conflict logging | Design | Counters per rule and a rate-limited conflict log, added once operating the processor shows the need |

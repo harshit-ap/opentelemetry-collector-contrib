@@ -101,6 +101,9 @@ the spans, data points and log records it dropped.
   collector on its own host, and, standalone, keeps its binary name `ebpf-profiler`.
 - The agent keeps an exited process for about two minutes, so a process that reused its PID, runs the
   same executable and has no entity of its own yet can get the exited process's name on its profiles.
+- The processes of one container share OBI's `service.name` and `service.instance.id`, so when the
+  named ones agree on a name, rule 2 gives it to all of their OBI data, including the data of
+  processes the agent left unnamed.
 
 ## Pipeline placement
 

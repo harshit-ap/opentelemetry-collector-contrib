@@ -116,18 +116,28 @@ func TestByOBI(t *testing.T) {
 			svc:      "cart", id: "i-1",
 		},
 		{
-			name:     "one unnamed",
-			entities: []entity{obiEntity("cart-otel"), obiEntity("")},
-			svc:      "cart", id: "i-1",
+			name:     "unnamed ones skipped",
+			entities: []entity{obiEntity(""), obiEntity("cart-otel"), obiEntity("")},
+			svc:      "cart", id: "i-1", wantName: "cart-otel", wantOK: true,
 		},
 		{
-			name:     "one unknown placeholder",
+			name:     "unnamed skipped, named agree",
+			entities: []entity{obiEntity(""), obiEntity(""), obiEntity("cart-otel"), obiEntity("cart-otel")},
+			svc:      "cart", id: "i-1", wantName: "cart-otel", wantOK: true,
+		},
+		{
+			name:     "unknown placeholder skipped",
 			entities: []entity{obiEntity("cart-otel"), obiEntity("unknown")},
-			svc:      "cart", id: "i-1",
+			svc:      "cart", id: "i-1", wantName: "cart-otel", wantOK: true,
 		},
 		{
-			name:     "one k8s-case placeholder",
+			name:     "k8s-case placeholder skipped",
 			entities: []entity{obiEntity("k8s-case"), obiEntity("cart-otel")},
+			svc:      "cart", id: "i-1", wantName: "cart-otel", wantOK: true,
+		},
+		{
+			name:     "unnamed skipped, names disagree",
+			entities: []entity{obiEntity("cart-otel"), obiEntity(""), obiEntity("cart-apm")},
 			svc:      "cart", id: "i-1",
 		},
 		{name: "only placeholder", entities: []entity{obiEntity("unknown")}, svc: "cart", id: "i-1"},
@@ -156,6 +166,14 @@ func TestByOBI(t *testing.T) {
 			assert.Equal(t, tt.wantName, name)
 		})
 	}
+}
+
+func TestByOBIKeepsTheSnapshot(t *testing.T) {
+	x, _ := newTestExtension(t, obiEntity("cart-otel"), apmOBIEntity("", true))
+
+	_, _ = x.ByOBI("cart", "i-1")
+
+	assert.True(t, x.APMAttachedByOBI("cart", "i-1"))
 }
 
 func apmOBIEntity(entityName string, apm bool) entity {

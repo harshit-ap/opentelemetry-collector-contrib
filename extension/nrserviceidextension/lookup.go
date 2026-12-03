@@ -41,8 +41,11 @@ func (x *serviceIDExtension) ByUPID(upid string) (string, bool) {
 	return "", false
 }
 
+// ByOBI skips unnamed entities: the processes of one container share OBI's identity (API §6.2, design section 10).
 func (x *serviceIDExtension) ByOBI(serviceName, instanceID string) (string, bool) {
-	return agreedName(x.snap.Load().byOBI[obiIdentity{Name: serviceName, Instance: instanceID}])
+	// DeleteFunc reorders its slice in place, and the snapshot's is shared.
+	es := slices.Clone(x.snap.Load().byOBI[obiIdentity{Name: serviceName, Instance: instanceID}])
+	return agreedName(slices.DeleteFunc(es, func(e *entity) bool { return !e.named() }))
 }
 
 // APMAttachedByOBI ignores whether the entities are named: an attached agent reports the process either way.
